@@ -278,31 +278,56 @@ class MessageServer:
 
 if __name__ == "__main__":
     import sys
+    import os
 
-    # Usage: python server.py <name> <port> [neighbors]
-    # neighbors format: "host:port,host:port"  (optional)
-    # Example: python server.py ServerAlpha 5000 localhost:5001,localhost:5002
-    server_name = sys.argv[1] if len(sys.argv) > 1 else "ServerAlpha"
-    port        = int(sys.argv[2]) if len(sys.argv) > 2 else 5000
+    # Configuration priority: environment variables > CLI arguments > defaults.
+    # This allows the same Docker image to run as any server instance.
+    #
+    # Environment variables (set by docker-compose):
+    #   SERVER_NAME        e.g. "ServerAlpha"
+    #   SERVER_PORT        e.g. "5000"
+    #   LOCAL_RECIPIENTS   e.g. "alice,bob"
+    #   NEIGHBORS          e.g. "server_beta:5001,server_gamma:5002"
+    #
+    # CLI fallback (for local testing):
+    #   python server.py <name> <port> [neighbors]
 
-    # Parse neighbors from 3rd argument
-    neighbors = []
-    if len(sys.argv) > 3:
-        for entry in sys.argv[3].split(","):
+    server_name = os.environ.get("SERVER_NAME") or (sys.argv[1] if len(sys.argv) > 1 else "ServerAlpha")
+    port        = int(os.environ.get("SERVER_PORT") or (sys.argv[2] if len(sys.argv) > 2 else 5000))
+
+    # --- Helper to parse "host:port,host:port" strings ---
+    def parse_neighbors(raw):
+        result = []
+        for entry in raw.split(","):
             entry = entry.strip()
             if ":" in entry:
                 n_host, n_port = entry.rsplit(":", 1)
-                neighbors.append({"host": n_host.strip(), "port": int(n_port.strip())})
+                result.append({"host": n_host.strip(), "port": int(n_port.strip())})
+        return result
 
-    # Assign local recipients based on server name (for local testing)
-    if "Alpha" in server_name:
-        recipients = ["alice", "bob"]
-    elif "Beta" in server_name:
-        recipients = ["charlie"]
-    elif "Gamma" in server_name:
-        recipients = ["diana"]
+    # --- Parse LOCAL_RECIPIENTS ---
+    env_recipients = os.environ.get("LOCAL_RECIPIENTS")
+    if env_recipients:
+        recipients = [r.strip() for r in env_recipients.split(",") if r.strip()]
     else:
-        recipients = []
+        # Name-based fallback for quick local testing
+        if "Alpha" in server_name:
+            recipients = ["alice", "bob"]
+        elif "Beta" in server_name:
+            recipients = ["charlie"]
+        elif "Gamma" in server_name:
+            recipients = ["diana"]
+        else:
+            recipients = []
+
+    # --- Parse NEIGHBORS ---
+    env_neighbors = os.environ.get("NEIGHBORS")
+    if env_neighbors:
+        neighbors = parse_neighbors(env_neighbors)
+    elif len(sys.argv) > 3:
+        neighbors = parse_neighbors(sys.argv[3])
+    else:
+        neighbors = []
 
     server = MessageServer(
         port=port,
@@ -311,3 +336,4 @@ if __name__ == "__main__":
         neighbors=neighbors,
     )
     server.start()
+
