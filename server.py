@@ -4,6 +4,9 @@ import json
 from storage_manager import StorageManager
 
 class MessageServer:
+    # Timeout (seconds) for outgoing connections to neighbor servers
+    CONNECT_TIMEOUT = 2
+
     def __init__(self, host='0.0.0.0', port=5000, name="Server1", local_recipients=None, neighbors=None):
         self.host = host
         self.port = port
@@ -43,7 +46,14 @@ class MessageServer:
             if not data:
                 return
 
-            request = json.loads(data)
+            # --- JSON parse error ---
+            try:
+                request = json.loads(data)
+            except json.JSONDecodeError as e:
+                print(f"[Error] Malformed JSON received: {e}")
+                self.send_response(sock, {"status": "error", "message": "Invalid JSON format"})
+                return
+
             msg_type = request.get("type")
 
             if msg_type == "CLIENT_MSG":
@@ -54,6 +64,9 @@ class MessageServer:
             elif msg_type == "SERVER_ROUTE":
                 # Another server asks us to deliver/forward a message
                 self.process_server_route(sock, request)
+            elif msg_type is None:
+                print("[Error] Message received without 'type' field.")
+                self.send_response(sock, {"status": "error", "message": "Missing 'type' field"})
             else:
                 self.send_response(sock, {"status": "error", "message": f"Unknown message type: {msg_type}"})
 
@@ -63,19 +76,28 @@ class MessageServer:
             sock.close()
 
     def process_client_message(self, sock, request):
+        # --- Validate required fields ---
+        error = self._validate_message(request, required_fields=["recipient", "sender", "hops"])
+        if error:
+            self.send_response(sock, {"status": "error", "message": error})
+            return
+
         recipient = request.get("recipient")
-        print(f"[*] Processing message for {recipient} from client")
+        print(f"[*] Processing message for '{recipient}' from client")
 
         # Step 1: Immediate confirmation to client (Cerinta 2.2)
         self.send_response(sock, {"status": "accepted", "message": "Message received by server"})
 
         # Step 2: Check if local (Cerinta 2.3)
         if self.storage.recipient_exists(recipient, self.local_recipients):
-            print(f"[*] Recipient {recipient} is local. Delivering...")
+            print(f"[*] Recipient '{recipient}' is local. Delivering...")
             self.storage.save_message(recipient, request)
         else:
-            print(f"[*] Recipient {recipient} NOT local. Starting inter-server routing...")
-            self.route_message(request)
+            print(f"[*] Recipient '{recipient}' NOT local. Starting inter-server routing...")
+            success = self.route_message(request)
+            if not success:
+                print(f"[Warning] Could not deliver message for '{recipient}': "
+                      f"no neighbor found it, TTL expired, or no neighbors configured.")
 
     def process_server_query(self, sock, request):
         """
@@ -97,8 +119,14 @@ class MessageServer:
         Handles SERVER_ROUTE: another server sends us a message to deliver.
         If the recipient is local, we deliver it. Otherwise, we try to route further.
         """
+        # --- Validate required fields ---
+        error = self._validate_message(request, required_fields=["recipient", "hops"])
+        if error:
+            self.send_response(sock, {"status": "error", "message": error})
+            return
+
         recipient = request.get("recipient")
-        print(f"[SERVER_ROUTE] Received routing request for recipient: {recipient}")
+        print(f"[SERVER_ROUTE] Received routing request for recipient: '{recipient}'")
 
         if self.storage.recipient_exists(recipient, self.local_recipients):
             print(f"[SERVER_ROUTE] Recipient '{recipient}' is local. Delivering...")
@@ -110,6 +138,7 @@ class MessageServer:
             if success:
                 self.send_response(sock, {"status": "routed", "recipient": recipient})
             else:
+                print(f"[Warning] SERVER_ROUTE: could not deliver message for '{recipient}'.")
                 self.send_response(sock, {"status": "error", "message": f"Could not deliver message to '{recipient}'"})
 
     def route_message(self, request):
@@ -196,14 +225,14 @@ class MessageServer:
         }
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            sock.settimeout(2)           # 2-second timeout
+            sock.settimeout(self.CONNECT_TIMEOUT)
             sock.connect((host, port))
             sock.send(json.dumps(query).encode("utf-8"))
             data = sock.recv(4096).decode("utf-8")
             sock.close()
             return json.loads(data)
         except (ConnectionRefusedError, socket.timeout, OSError) as e:
-            print(f"[ROUTING] Neighbor {host}:{port} unreachable: {e}")
+            print(f"[Warning] Neighbor {host}:{port} unreachable during QUERY: {e}")
             return None
 
     def _send_route_to_neighbor(self, host, port, request):
@@ -215,7 +244,7 @@ class MessageServer:
         route_msg["type"] = "SERVER_ROUTE"
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            sock.settimeout(2)
+            sock.settimeout(self.CONNECT_TIMEOUT)
             sock.connect((host, port))
             sock.send(json.dumps(route_msg).encode("utf-8"))
             data = sock.recv(4096).decode("utf-8")
@@ -223,8 +252,23 @@ class MessageServer:
             response = json.loads(data)
             return response.get("status") in ("delivered", "routed")
         except (ConnectionRefusedError, socket.timeout, OSError) as e:
-            print(f"[ROUTING] Could not route to {host}:{port}: {e}")
+            print(f"[Warning] Could not route to {host}:{port}: {e}")
             return False
+
+    # ------------------------------------------------------------------ #
+    #  Validation helper                                                   #
+    # ------------------------------------------------------------------ #
+
+    @staticmethod
+    def _validate_message(request, required_fields):
+        """
+        Checks that all required fields are present in the message dict.
+        Returns an error string if validation fails, or None if OK.
+        """
+        for field in required_fields:
+            if request.get(field) is None:
+                return f"Missing required field: '{field}'"
+        return None
 
     def send_response(self, sock, response):
         try:
