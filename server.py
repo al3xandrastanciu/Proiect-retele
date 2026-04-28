@@ -4,13 +4,15 @@ import json
 from storage_manager import StorageManager
 
 class MessageServer:
-    def __init__(self, host='0.0.0.0', port=5000, name="Server1", local_recipients=None):
+    def __init__(self, host='0.0.0.0', port=5000, name="Server1", local_recipients=None, neighbors=None):
         self.host = host
         self.port = port
         self.name = name
         self.local_recipients = local_recipients or []
+        # neighbors = list of dicts: [{"host": "...", "port": ...}, ...]
+        self.neighbors = neighbors or []
         self.storage = StorageManager(base_dir=f"data_{self.name}")
-        
+
         self.server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 
@@ -19,6 +21,7 @@ class MessageServer:
         self.server_socket.listen(5)
         print(f"[*] {self.name} started on {self.host}:{self.port}")
         print(f"[*] Local recipients: {self.local_recipients}")
+        print(f"[*] Neighbors: {self.neighbors}")
 
         try:
             while True:
@@ -128,13 +131,36 @@ class MessageServer:
 
 if __name__ == "__main__":
     import sys
-    
-    # Simple setup: python server.py <name> <port>
+
+    # Usage: python server.py <name> <port> [neighbors]
+    # neighbors format: "host:port,host:port"  (optional)
+    # Example: python server.py ServerAlpha 5000 localhost:5001,localhost:5002
     server_name = sys.argv[1] if len(sys.argv) > 1 else "ServerAlpha"
-    port = int(sys.argv[2]) if len(sys.argv) > 2 else 5000
-    
-    # Assign some local recipients for testing
-    recipients = ["alice", "bob"] if "Alpha" in server_name else ["charlie"]
-    
-    server = MessageServer(port=port, name=server_name, local_recipients=recipients)
+    port        = int(sys.argv[2]) if len(sys.argv) > 2 else 5000
+
+    # Parse neighbors from 3rd argument
+    neighbors = []
+    if len(sys.argv) > 3:
+        for entry in sys.argv[3].split(","):
+            entry = entry.strip()
+            if ":" in entry:
+                n_host, n_port = entry.rsplit(":", 1)
+                neighbors.append({"host": n_host.strip(), "port": int(n_port.strip())})
+
+    # Assign local recipients based on server name (for local testing)
+    if "Alpha" in server_name:
+        recipients = ["alice", "bob"]
+    elif "Beta" in server_name:
+        recipients = ["charlie"]
+    elif "Gamma" in server_name:
+        recipients = ["diana"]
+    else:
+        recipients = []
+
+    server = MessageServer(
+        port=port,
+        name=server_name,
+        local_recipients=recipients,
+        neighbors=neighbors,
+    )
     server.start()
