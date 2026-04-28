@@ -1,0 +1,9 @@
+{
+    "type": "CLIENT_MSG",
+    "sender": "test_client",
+    "recipient": "alice",
+    "subject": "Salut",
+    "body": "Acesta este un mesaj local",
+    "hops": 5,
+    "visited": []
+}
