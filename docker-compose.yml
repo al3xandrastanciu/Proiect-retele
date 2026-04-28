@@ -1,0 +1,74 @@
+# docker-compose.yml — Distributed Message Routing System
+# Topology:
+#
+#   server_alpha (alice, bob)   <──> server_beta  (charlie)
+#        │                                │
+#        └──────────> server_gamma (diana) <─────┘
+#
+# All three servers share the same Docker image (built from Dockerfile).
+# Each is configured exclusively via environment variables.
+# The service name (e.g. "server_beta") acts as the hostname inside the network.
+
+services:
+
+  # ── Server Alpha ────────────────────────────────────────────────────────────
+  server_alpha:
+    build: .
+    container_name: server_alpha
+    environment:
+      SERVER_NAME: ServerAlpha
+      SERVER_PORT: "5000"
+      LOCAL_RECIPIENTS: "alice,bob"
+      NEIGHBORS: "server_beta:5001,server_gamma:5002"
+    ports:
+      - "5000:5000"       # exposed to host for client.py testing
+    volumes:
+      - alpha_data:/app/data_ServerAlpha
+    networks:
+      - retele_network
+    restart: unless-stopped
+
+  # ── Server Beta ─────────────────────────────────────────────────────────────
+  server_beta:
+    build: .
+    container_name: server_beta
+    environment:
+      SERVER_NAME: ServerBeta
+      SERVER_PORT: "5001"
+      LOCAL_RECIPIENTS: "charlie"
+      NEIGHBORS: "server_alpha:5000,server_gamma:5002"
+    ports:
+      - "5001:5001"
+    volumes:
+      - beta_data:/app/data_ServerBeta
+    networks:
+      - retele_network
+    restart: unless-stopped
+
+  # ── Server Gamma ─────────────────────────────────────────────────────────────
+  server_gamma:
+    build: .
+    container_name: server_gamma
+    environment:
+      SERVER_NAME: ServerGamma
+      SERVER_PORT: "5002"
+      LOCAL_RECIPIENTS: "diana"
+      NEIGHBORS: "server_alpha:5000,server_beta:5001"
+    ports:
+      - "5002:5002"
+    volumes:
+      - gamma_data:/app/data_ServerGamma
+    networks:
+      - retele_network
+    restart: unless-stopped
+
+# ── Named volumes (persist message data across restarts) ─────────────────────
+volumes:
+  alpha_data:
+  beta_data:
+  gamma_data:
+
+# ── Internal network (service names resolve as hostnames) ─────────────────────
+networks:
+  retele_network:
+    driver: bridge
