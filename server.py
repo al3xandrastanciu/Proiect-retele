@@ -75,7 +75,6 @@ class MessageServer:
             self.storage.save_message(recipient, request)
         else:
             print(f"[*] Recipient {recipient} NOT local. Starting inter-server routing...")
-            # Routing logic will be implemented in Step 3
             self.route_message(request)
 
     def process_server_query(self, sock, request):
@@ -107,7 +106,6 @@ class MessageServer:
             self.send_response(sock, {"status": "delivered", "recipient": recipient})
         else:
             print(f"[SERVER_ROUTE] Recipient '{recipient}' NOT local. Forwarding further...")
-            # Routing logic will be implemented in Step 3
             success = self.route_message(request)
             if success:
                 self.send_response(sock, {"status": "routed", "recipient": recipient})
@@ -116,12 +114,117 @@ class MessageServer:
 
     def route_message(self, request):
         """
-        Stub for the inter-server routing algorithm (BFS + TTL + Visited).
-        Will be fully implemented in Step 3.
+        Inter-server routing algorithm with TTL and loop prevention.
+
+        Steps:
+          1. Check TTL (hops). If 0, drop the message.
+          2. Mark this server as visited to prevent loops.
+          3. Decrement hops.
+          4. For each neighbor NOT already visited:
+             a. Send SERVER_QUERY — ask if they have the recipient.
+             b. If "found" → send SERVER_ROUTE with the full message.
+             c. If delivered → return True.
+          5. If no neighbor can deliver → return False.
         """
-        recipient = request.get("recipient")
-        print(f"[ROUTING] route_message() called for '{recipient}' — routing logic not yet implemented (Step 3).")
+        recipient = request.get("recipient", "unknown")
+        hops      = request.get("hops", 0)
+        visited   = request.get("visited", [])
+
+        print(f"[ROUTING] Routing message for '{recipient}' | hops={hops} | visited={visited}")
+
+        # --- TTL check ---
+        if hops <= 0:
+            print(f"[ROUTING] TTL expired for '{recipient}'. Dropping message.")
+            return False
+
+        # --- Loop prevention: mark current server as visited ---
+        if self.name in visited:
+            print(f"[ROUTING] Loop detected — '{self.name}' already visited. Skipping.")
+            return False
+
+        # Mutate a local copy so we don't affect the caller's dict
+        request = dict(request)
+        request["visited"] = visited + [self.name]
+        request["hops"]    = hops - 1
+
+        # --- Query each neighbor ---
+        for neighbor in self.neighbors:
+            n_host = neighbor["host"]
+            n_port = neighbor["port"]
+
+            # Skip neighbors already visited
+            if n_host in request["visited"]:
+                print(f"[ROUTING] Skipping already-visited neighbor {n_host}:{n_port}")
+                continue
+
+            print(f"[ROUTING] Querying neighbor {n_host}:{n_port} for recipient '{recipient}'...")
+
+            # Step a: SERVER_QUERY
+            query_response = self._query_neighbor(n_host, n_port, recipient)
+            if query_response is None:
+                # Neighbor is unreachable
+                continue
+
+            if query_response.get("status") == "found":
+                print(f"[ROUTING] Neighbor {n_host}:{n_port} has '{recipient}'. Sending message...")
+                # Step b: SERVER_ROUTE
+                delivered = self._send_route_to_neighbor(n_host, n_port, request)
+                if delivered:
+                    print(f"[ROUTING] Message for '{recipient}' successfully delivered via {n_host}:{n_port}.")
+                    return True
+                else:
+                    print(f"[ROUTING] Delivery to {n_host}:{n_port} failed. Trying next neighbor.")
+            else:
+                print(f"[ROUTING] Neighbor {n_host}:{n_port} does not have '{recipient}'.")
+
+        print(f"[ROUTING] No neighbor could deliver message for '{recipient}'. Giving up.")
         return False
+
+    # ------------------------------------------------------------------ #
+    #  Private helpers for outgoing connections to neighbor servers        #
+    # ------------------------------------------------------------------ #
+
+    def _query_neighbor(self, host, port, recipient):
+        """
+        Sends a SERVER_QUERY to a neighbor.
+        Returns the parsed JSON response dict, or None if unreachable.
+        """
+        query = {
+            "type":      "SERVER_QUERY",
+            "recipient": recipient,
+            "from":      self.name,
+        }
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.settimeout(2)           # 2-second timeout
+            sock.connect((host, port))
+            sock.send(json.dumps(query).encode("utf-8"))
+            data = sock.recv(4096).decode("utf-8")
+            sock.close()
+            return json.loads(data)
+        except (ConnectionRefusedError, socket.timeout, OSError) as e:
+            print(f"[ROUTING] Neighbor {host}:{port} unreachable: {e}")
+            return None
+
+    def _send_route_to_neighbor(self, host, port, request):
+        """
+        Sends a SERVER_ROUTE message to a neighbor.
+        Returns True if the neighbor confirms delivery, False otherwise.
+        """
+        route_msg = dict(request)
+        route_msg["type"] = "SERVER_ROUTE"
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.settimeout(2)
+            sock.connect((host, port))
+            sock.send(json.dumps(route_msg).encode("utf-8"))
+            data = sock.recv(4096).decode("utf-8")
+            sock.close()
+            response = json.loads(data)
+            return response.get("status") in ("delivered", "routed")
+        except (ConnectionRefusedError, socket.timeout, OSError) as e:
+            print(f"[ROUTING] Could not route to {host}:{port}: {e}")
+            return False
 
     def send_response(self, sock, response):
         try:
